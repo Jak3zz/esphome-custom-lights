@@ -1,0 +1,50 @@
+# Pörssisähkökello with prices from Home Assistant instead of the internet.
+# Uses the "data" attribute of the spot-hinta.fi integration sensor
+# (list of entries with PriceWithTax and Timestamp or DateTime).
+esphome:
+  name: porssisahkokello
+  friendly_name: Pörssisähkökello
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source: github://Jak3zz/esphome-custom-lights
+    components: [porssisahko_clock]
+
+text_sensor:
+  - platform: homeassistant
+    id: price_data
+    entity_id: sensor.shf_electricity_price_now
+    attribute: data
+    internal: true
+
+time:
+  - platform: homeassistant
+    id: home_time
+
+light:
+  - platform: porssisahko_clock
+    name: Pörssisähkökello
+    icon: mdi:progress-clock
+    restore_mode: RESTORE_DEFAULT_OFF
+    pin: 13
+    time_id: home_time
+    price_source:
+      type: text_sensor
+      text_sensor_id: price_data
+    thresholds: [0.02, 0.05, 0.10, 0.20]
+    hour_marker: true

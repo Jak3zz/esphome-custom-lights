@@ -1,16 +1,17 @@
-# ESPHome NeoPixelBus 2.8.3 and Xiaomi Monitor Light Bar components
+# ESPHome custom light components
 
-## rgbwc_neopixelbus component
-Basic addressable RGBWC led strip light component for [ESPHome](https://esphome.io/).
+Custom light components for [ESPHome](https://esphome.io/). Both drive the leds directly with the
+ESP-IDF RMT driver, so no external led library is needed and they work with current ESPHome versions
+on both `esp-idf` and `arduino` frameworks. Requires an ESP32 variant with RMT.
 
-Using [NeoPixelBus](https://github.com/Makuna/NeoPixelBus) 2.8.3.
+Full example configs are in [examples/](examples/).
 
-Feature and method by default: <NeoRgbwcFeature, NeoEsp32Rmt0Ws2805Method>
-RMT channel can be changed.
+## rgbwc_neopixelbus
+Light for WS2805 RGBWC (RGB + warm white + cold white) led strips.
 
-If you need to change the method just fork the repo and edit `rgbwc_neopixelbus.h`
+RGB and color temperature are separate modes: changing the color uses only the RGB leds and
+changing the color temperature uses only the white leds. Strip color order is GRB + WW + CW.
 
-## Example
 ```yaml
 external_components:
   - source: github://Jak3zz/esphome-custom-lights
@@ -21,32 +22,77 @@ light:
     name: Ambiance Light
     pin: 16
     num_leds: 10
-    #Optional
-    rmt_channel: 0 # default 0, valid values 0-7
 ```
 
-## xiaomi_monitor_light component
-Xiaomi monitor light bar remote control component for [ESPHome](https://esphome.io/).
+`rmt_channel` is no longer needed because the RMT channel is allocated automatically.
+The option is still accepted for old configs but ignored.
 
-Made for *Mi Computer Monitor Light Bar*
+Example: [examples/rgbwc_neopixelbus.yaml](examples/rgbwc_neopixelbus.yaml)
 
-Connect pins to remotes encoders legs marked on the pcb with A, B and D.
-Also the remote needs to be powered with 3.3v
+## porssisahko_clock
+Electricity spot price clock (pörssisähkökello). A ring of WS2812 leds behind a 12 hour clock face
+shows the price for the next 12 hours: each hour segment is colored by price from blue (cheap) through
+green and yellow to red (expensive). Segments without price data are grey.
 
-![Image of remote pcb](./xiaomi_light_remote.jpg?raw=true)
+![Pörssisähkökello](images/porssisahkokello.jpg)
 
-If the light is out of sync with Esphome: turn on from Esphome and power cycle the light. It will turn on.
-## Example
+- **15 minute prices:** with `price_resolution: 15min` every led in a segment shows the price of the
+  quarter its time slice falls in. With `60min` the whole segment shows the hourly average.
+- **Prices straight from the internet:** the clock fetches prices itself from
+  [porssisahko.net](https://porssisahko.net) or [spot-hinta.fi](https://spot-hinta.fi), so Home Assistant
+  is not needed. Prices from a Home Assistant text sensor are still supported.
+- The clock redraws itself every minute and whenever prices or settings change.
+
 ```yaml
 external_components:
   - source: github://Jak3zz/esphome-custom-lights
-    components: [xiaomi_monitor_light]
+    components: [porssisahko_clock]
+
+http_request:
+
+time:
+  - platform: sntp
+    id: home_time
+    timezone: Europe/Helsinki
 
 light:
-  - platform: xiaomi_monitor_light
-    name: "Xiaomi Light Bar"
-    id: light_bar
-    pin_a: 33
-    pin_b: 25
-    pin_d: 32
+  - platform: porssisahko_clock
+    name: Pörssisähkökello
+    pin: 13
+    time_id: home_time
 ```
+
+### Configuration variables
+- **pin** (Required): Data pin of the led ring.
+- **num_leds** (Optional, default `84`): Number of leds, must be divisible by 12.
+- **time_id** (Optional): [Time](https://esphome.io/components/time/) source, needed for local time.
+- **price_resolution** (Optional, default `15min`): `15min` or `60min`.
+- **price_source** (Optional): Where prices come from.
+  - **type** (default `porssisahko`):
+    - `porssisahko`: `https://api.porssisahko.net/v2/latest-prices.json`. Needs `http_request:`.
+    - `spot_hinta`: `https://api.spot-hinta.fi/TodayAndDayForward`. Needs `http_request:`.
+    - `text_sensor`: a text sensor containing a list of entries with `PriceWithTax` (€/kWh) and
+      `Timestamp` (unix time) or `DateTime` (ISO 8601), for example the `data` attribute of the
+      spot-hinta.fi Home Assistant integration.
+  - **update_interval** (API types, default `30min`): How often prices are fetched. A failed fetch
+    is retried after one minute.
+  - **url** (API types): Override the API url.
+  - **text_sensor_id** (`text_sensor` type, Required): The text sensor with the price data.
+- **thresholds** (Optional, default `[0.02, 0.05, 0.10, 0.20]`): Prices in €/kWh with VAT for blue, green,
+  yellow and red. Colors are blended between thresholds.
+- **threshold_ids** (Optional): Four `number` entities to use instead of `thresholds`.
+- **fade** / **fade_id** (Optional, default `false`): Dim segments further in the future. Fixed value or
+  `switch` entity.
+- **fade_factor** / **fade_factor_id** (Optional, default `0.2`): How much each hour is dimmed. Fixed value
+  or `number` entity.
+- **hour_marker** / **hour_marker_id** (Optional, default `false`): Show the current minute as a white led
+  in the current hour segment. Fixed value or `switch` entity.
+- **rotation** (Optional, default `7`): Segment where the led strip starts, to match how the strip is mounted.
+- **reversed** (Optional, default `true`): Led strip runs counterclockwise.
+- All other options from [Light](https://esphome.io/components/light/#config-light).
+
+Examples:
+- [examples/porssisahko_clock.yaml](examples/porssisahko_clock.yaml): prices from porssisahko.net,
+  settings as Home Assistant entities.
+- [examples/porssisahko_clock_homeassistant.yaml](examples/porssisahko_clock_homeassistant.yaml):
+  prices from Home Assistant.

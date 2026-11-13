@@ -1,28 +1,32 @@
+# WS2805 RGBWC led strip (RGB + warm white + cold white)
 esphome:
   name: ws2805-light
   friendly_name: WS2805 Light
-      
+
 esp32:
   board: esp32dev
   framework:
-    type: arduino
+    type: esp-idf  # arduino works too
+
+logger:
+
+api:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
 
 external_components:
   - source: github://Jak3zz/esphome-custom-lights
-    components: [rgbwc_neopixelbus, xiaomi_monitor_light]
+    components: [rgbwc_neopixelbus]
 
 light:
   - platform: rgbwc_neopixelbus
     name: Ws2805 led strip
     pin: 16
     num_leds: 10
-    rmt_channel: 0
     default_transition_length: 500ms
     restore_mode: RESTORE_AND_OFF
-
-  - platform: xiaomi_monitor_light
-    name: "Xiaomi Light Bar"
-    pin_a: 33
-    pin_b: 25
-    pin_d: 32
-    restore_mode: RESTORE_DEFAULT_OFF 
