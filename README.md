@@ -45,8 +45,36 @@ light:
       only_when_on: false  # true: ignore realtime data while the light is off
 ```
 
+### Samsung TV ambilight (tizen-os-ambilight)
+With the `tizen_ambilight` option the strip works as a receiver for
+[tizen-os-ambilight](https://github.com/exzos28/tizen-os-ambilight), replacing its ESP32 firmware.
+The TV finds the ESP automatically with a UDP broadcast (port 9003), so the ESP must be in the same
+subnet as the TV. Frames arrive on UDP port 9001. The samples of one picture edge are spread over the
+whole strip, so this suits a single strip along the top (or bottom) of the TV.
+
+```yaml
+light:
+  - platform: rgbwc_neopixelbus
+    name: TV backlight
+    pin: 16
+    num_leds: 60
+    tizen_ambilight:
+      edge: top            # top or bottom edge of the picture
+      reversed: false      # true if the strip data input is at the right end (seen from the front)
+      smoothing: 200ms     # the TV sends only 4-7 frames per second
+      gamma: 2.2
+      timeout: 3s          # return to the normal light state when frames stop
+      only_when_on: false  # true: ignore the TV while the light is off
+```
+
+The settings pages of the TV app (`/status`, `/config`, ...) are not implemented, they belong to the
+original firmware. Only the picture stream is needed.
+
+Test tools without a TV: `python3 tools/tizen_ambilight_test.py [esp-ip]` acts as the TV app, and
+`python3 tools/wled_listen.py` prints the WLED packets a sender sends to your computer.
+
 Examples: [examples/rgbwc_neopixelbus.yaml](examples/rgbwc_neopixelbus.yaml),
-[examples/rgbwc_tv_ambilight.yaml](examples/rgbwc_tv_ambilight.yaml) (with TizenAmbilight settings)
+[examples/rgbwc_tv_ambilight.yaml](examples/rgbwc_tv_ambilight.yaml)
 
 ## porssisahko_clock
 Electricity spot price clock (pörssisähkökello). A ring of WS2812 leds behind a 12 hour clock face

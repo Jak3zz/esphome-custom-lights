@@ -6,6 +6,7 @@
 #include "esphome/components/light/light_output.h"
 #include "esphome/components/light/light_state.h"
 #include <driver/rmt_tx.h>
+#include <cmath>
 #include <vector>
 
 namespace esphome {
@@ -43,6 +44,20 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
     wled_only_when_on = only_when_on;
   }
 
+  /// Receive frames from the Tizen ambilight app (github.com/exzos28/tizen-os-ambilight)
+  void set_tizen_ambilight(bool bottom, bool reversed, uint32_t smoothing, float gamma, uint32_t timeout,
+                           bool only_when_on) {
+    tizen_enabled = true;
+    tizen_bottom = bottom;
+    tizen_reversed = reversed;
+    tizen_smoothing = smoothing;
+    tizen_timeout = timeout;
+    tizen_only_when_on = only_when_on;
+    for (int i = 0; i < 256; i++) {
+      gamma_table[i] = static_cast<uint8_t>(powf(i / 255.0f, gamma) * 255.0f + 0.5f);
+    }
+  }
+
  private:
   bool rgb_mode = true;
 
@@ -71,15 +86,31 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
   rmt_encoder_handle_t rmt_encoder = nullptr;
   RmtParams rmt_params;
 
-  // WLED realtime
+  // Realtime input from WLED or Tizen ambilight, overrides the normal light state while data arrives
   uint16_t wled_port = 0;
   bool wled_only_when_on = false;
   int wled_socket = -1;
-  std::vector<uint8_t> wled_packet;
-  std::vector<PixelColor> realtime_pixels;
+
+  bool tizen_enabled = false;
+  bool tizen_bottom = false;
+  bool tizen_reversed = false;
+  bool tizen_only_when_on = false;
+  uint32_t tizen_smoothing = 200;
+  uint32_t tizen_timeout = 3000;
+  uint8_t gamma_table[256];
+  int tizen_socket = -1;
+  int discovery_socket = -1;
+
+  bool sockets_open = false;
+  std::vector<uint8_t> packet;
+  std::vector<PixelColor> realtime_pixels;   // latest frame
+  std::vector<uint16_t> realtime_current;    // smoothed output, 8.8 fixed point per byte
   bool realtime_active = false;
+  bool realtime_moving = false;
   uint32_t realtime_last = 0;
   uint32_t realtime_timeout = 0;  // 0 = no timeout
+  uint32_t realtime_smoothing = 0;
+  uint32_t last_show = 0;
   bool light_on = false;
   uint8_t realtime_brightness = 255;
 
@@ -87,8 +118,10 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
   void show_realtime();
   bool wait_idle();
   void transmit();
-  void wled_open();
+  void open_sockets();
   bool wled_parse(const uint8_t *data, size_t size);
+  void tizen_discovery();
+  bool tizen_parse(const uint8_t *data, size_t size);
   void set_realtime_pixel(size_t index, uint8_t red, uint8_t green, uint8_t blue, uint8_t white);
   PixelColor calculate_rgb_values();
   PixelColor calculate_cct_values();

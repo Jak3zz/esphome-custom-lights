@@ -6,6 +6,8 @@ from esphome import pins
 from esphome.components import esp32, light
 from esphome.const import (
     CONF_NUM_LEDS,
+    CONF_REVERSED,
+    CONF_TIMEOUT,
     CONF_PIN,
     CONF_PORT,
     CONF_OUTPUT_ID,
@@ -18,6 +20,10 @@ DEPENDENCIES = ["esp32"]
 CONF_RMT = "rmt_channel"
 CONF_WLED = "wled"
 CONF_ONLY_WHEN_ON = "only_when_on"
+CONF_TIZEN_AMBILIGHT = "tizen_ambilight"
+CONF_EDGE = "edge"
+CONF_GAMMA = "gamma"
+CONF_SMOOTHING = "smoothing"
 rgbwc_neopixelbus_ns = cg.esphome_ns.namespace("rgbwc_neopixelbus")
 NeoPixelRgbwc = rgbwc_neopixelbus_ns.class_("NeoPixelRgbwc", light.LightOutput, cg.Component)
 
@@ -41,6 +47,23 @@ WLED_SCHEMA = cv.All(
 )
 
 
+TIZEN_AMBILIGHT_SCHEMA = cv.All(
+    lambda value: {} if value is None else value,
+    cv.Schema(
+        {
+            cv.Optional(CONF_EDGE, default="top"): cv.one_of("top", "bottom", lower=True),
+            cv.Optional(CONF_REVERSED, default=False): cv.boolean,
+            cv.Optional(
+                CONF_SMOOTHING, default="200ms"
+            ): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_GAMMA, default=2.2): cv.float_range(min=0.5, max=3.0),
+            cv.Optional(CONF_TIMEOUT, default="3s"): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_ONLY_WHEN_ON, default=False): cv.boolean,
+        }
+    ),
+)
+
+
 CONFIG_SCHEMA = light.BRIGHTNESS_ONLY_LIGHT_SCHEMA.extend(
     {
         cv.GenerateID(CONF_OUTPUT_ID): cv.declare_id(NeoPixelRgbwc),
@@ -48,6 +71,7 @@ CONFIG_SCHEMA = light.BRIGHTNESS_ONLY_LIGHT_SCHEMA.extend(
         cv.Required(CONF_NUM_LEDS): cv.positive_not_null_int,
         cv.Optional(CONF_RMT): cv.All(cv.int_range(0, 7), _deprecated_rmt_channel),
         cv.Optional(CONF_WLED): WLED_SCHEMA,
+        cv.Optional(CONF_TIZEN_AMBILIGHT): TIZEN_AMBILIGHT_SCHEMA,
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -64,3 +88,16 @@ async def to_code(config):
     if CONF_WLED in config:
         wled = config[CONF_WLED]
         cg.add(var.set_wled(wled[CONF_PORT], wled[CONF_ONLY_WHEN_ON]))
+
+    if CONF_TIZEN_AMBILIGHT in config:
+        tizen = config[CONF_TIZEN_AMBILIGHT]
+        cg.add(
+            var.set_tizen_ambilight(
+                tizen[CONF_EDGE] == "bottom",
+                tizen[CONF_REVERSED],
+                tizen[CONF_SMOOTHING],
+                tizen[CONF_GAMMA],
+                tizen[CONF_TIMEOUT],
+                tizen[CONF_ONLY_WHEN_ON],
+            )
+        )

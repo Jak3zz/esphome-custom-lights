@@ -1,13 +1,10 @@
-# WS2805 strip behind a TV, driven by TizenAmbilight (or any app that
-# speaks the WLED UDP realtime protocol: Hyperion, LedFx, Prismatik...).
+# WS2805 strip along the top edge of a Samsung TV, driven by the
+# Tizen ambilight app: https://github.com/exzos28/tizen-os-ambilight
 #
-# TizenAmbilight settings for one horizontal strip along the top edge:
-#   wledIp:     IP address of this ESP (use a static IP, the app needs a literal IP)
-#   wledPort:   21324
-#   ledCount:   same as num_leds below
-#   edgeTop: true, edgeRight: false, edgeBottom: false, edgeLeft: false
-#   mapReverse: 0 if the strip data input is at the left end (seen from the front),
-#               1 and mapOffset: ledCount - 1 if the input is at the right end
+# The TV finds the ESP automatically (UDP broadcast on port 9003), no IP
+# settings are needed on the TV. Install the app with Apps2Samsung, open
+# "Ambilight" on the TV and press Start. The ESP must be in the same
+# network (subnet) as the TV.
 esphome:
   name: tv-ambilight
   friendly_name: TV Ambilight
@@ -27,10 +24,6 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  manual_ip:
-    static_ip: 192.168.1.50
-    gateway: 192.168.1.1
-    subnet: 255.255.255.0
 
 external_components:
   - source: github://Jak3zz/esphome-custom-lights
@@ -45,9 +38,15 @@ light:
     num_leds: 60
     default_transition_length: 1s
     restore_mode: RESTORE_DEFAULT_OFF
-    # While the TV sends data the strip shows the picture colors, scaled by
-    # this light's brightness. When the data stops (after the timeout sent by
-    # the app, 1 s by default) the strip returns to the normal light state.
-    wled:
-      port: 21324          # default
+    # While the TV sends frames the strip shows the picture colors, scaled by
+    # this light's brightness. When the frames stop the strip returns to the
+    # normal light state after the timeout.
+    tizen_ambilight:
+      edge: top            # top or bottom edge of the picture
+      reversed: false      # true if the strip data input is at the right end (seen from the front)
+      smoothing: 200ms     # the TV sends only 4-7 frames per second, smooth the changes
+      gamma: 2.2           # same as the original ambilight firmware
+      timeout: 3s
       only_when_on: false  # true: ignore the TV while this light is off in Home Assistant
+    # WLED UDP realtime (Hyperion, LedFx, TizenAmbilight...) can be enabled at the same time
+    # wled:

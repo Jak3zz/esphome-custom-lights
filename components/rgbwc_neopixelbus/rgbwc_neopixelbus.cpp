@@ -10,6 +10,8 @@
 #include <esp_attr.h>
 #include <esp_clk_tree.h>
 #include <algorithm>
+#include <cinttypes>
+#include <cmath>
 #include <cstring>
 #include <fcntl.h>
 #include <lwip/sockets.h>
@@ -28,6 +30,11 @@ static const uint32_t RESET_NS = 300000;  // spec is 280us
 
 static const size_t BYTES_PER_PIXEL = 5;
 static const size_t SYMBOLS_PER_BYTE = 8;
+
+// Tizen ambilight protocol (github.com/exzos28/tizen-os-ambilight, docs/NETWORKING.md)
+static const uint16_t TIZEN_DISCOVERY_PORT = 9003;
+static const uint16_t TIZEN_FRAME_PORT = 9001;
+static const char *const TIZEN_DISCOVER = "AMBILIGHT_DISCOVER";
 
 static uint32_t rmt_resolution_hz() {
   uint32_t freq;
@@ -125,69 +132,186 @@ void NeoPixelRgbwc::setup() {
 }
 
 void NeoPixelRgbwc::loop() {
-  if (wled_port == 0) {
+  if (wled_port == 0 && !tizen_enabled) {
     return;
   }
-  if (wled_socket < 0) {
-    wled_open();
+  if (!sockets_open) {
+    open_sockets();
     return;
   }
 
   // Read all queued packets and show only the newest frame
   bool got_frame = false;
   ssize_t len;
-  while ((len = recvfrom(wled_socket, wled_packet.data(), wled_packet.size(), 0, nullptr, nullptr)) > 0) {
-    if (wled_only_when_on && !light_on) {
-      continue;
+  if (wled_socket >= 0) {
+    while ((len = recvfrom(wled_socket, packet.data(), packet.size(), 0, nullptr, nullptr)) > 0) {
+      if (wled_only_when_on && !light_on) {
+        ESP_LOGV(TAG, "WLED packet ignored, light is off");
+        continue;
+      }
+      if (wled_parse(packet.data(), len)) {
+        got_frame = true;
+      } else {
+        ESP_LOGD(TAG, "WLED packet ignored: protocol %d, %d bytes", packet[0], static_cast<int>(len));
+      }
     }
-    if (wled_parse(wled_packet.data(), len)) {
-      got_frame = true;
+  }
+  if (discovery_socket >= 0) {
+    tizen_discovery();
+  }
+  if (tizen_socket >= 0) {
+    while ((len = recvfrom(tizen_socket, packet.data(), packet.size(), 0, nullptr, nullptr)) > 0) {
+      if (tizen_only_when_on && !light_on) {
+        ESP_LOGV(TAG, "Ambilight packet ignored, light is off");
+        continue;
+      }
+      if (tizen_parse(packet.data(), len)) {
+        got_frame = true;
+      } else {
+        ESP_LOGD(TAG, "Ambilight packet ignored: %d bytes", static_cast<int>(len));
+      }
     }
   }
 
   if (got_frame) {
     if (!realtime_active) {
-      ESP_LOGI(TAG, "WLED realtime started");
+      ESP_LOGI(TAG, "Realtime started");
       realtime_active = true;
+      last_show = millis();
     }
-    show_realtime();
   } else if (realtime_active && realtime_timeout != 0 && millis() - realtime_last > realtime_timeout) {
-    ESP_LOGI(TAG, "WLED realtime ended");
+    ESP_LOGI(TAG, "Realtime ended");
     realtime_active = false;
     std::fill(realtime_pixels.begin(), realtime_pixels.end(), off_state);
+    std::fill(realtime_current.begin(), realtime_current.end(), 0);
     set_color(current_state);
+    return;
+  }
+
+  // Keep drawing while smoothing is still moving towards the latest frame
+  if (realtime_active && (got_frame || realtime_moving)) {
+    show_realtime();
   }
 }
 
-void NeoPixelRgbwc::wled_open() {
-#ifdef USE_NETWORK
-  if (!network::is_connected()) {
-    return;
+static int open_udp_socket(uint16_t port, bool broadcast) {
+  int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd < 0) {
+    ESP_LOGE(TAG, "Cannot create UDP socket");
+    return -1;
   }
-#endif
-  wled_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (wled_socket < 0) {
-    ESP_LOGE(TAG, "Cannot create WLED socket");
-    wled_port = 0;
-    return;
+  int enable = 1;
+  if (broadcast) {
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &enable, sizeof(enable));
   }
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_ANY);
-  addr.sin_port = htons(wled_port);
-  if (bind(wled_socket, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
-    ESP_LOGE(TAG, "Cannot bind WLED socket to port %d", wled_port);
-    close(wled_socket);
-    wled_socket = -1;
-    wled_port = 0;
+  addr.sin_port = htons(port);
+  if (bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
+    ESP_LOGE(TAG, "Cannot bind UDP port %d", port);
+    close(fd);
+    return -1;
+  }
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+  return fd;
+}
+
+void NeoPixelRgbwc::open_sockets() {
+#ifdef USE_NETWORK
+  if (!network::is_connected()) {
     return;
   }
-  fcntl(wled_socket, F_SETFL, fcntl(wled_socket, F_GETFL, 0) | O_NONBLOCK);
+#endif
+  if (wled_port != 0) {
+    wled_socket = open_udp_socket(wled_port, false);
+    if (wled_socket >= 0) {
+      ESP_LOGI(TAG, "Listening for WLED realtime data on UDP port %d", wled_port);
+    }
+  }
+  if (tizen_enabled) {
+    discovery_socket = open_udp_socket(TIZEN_DISCOVERY_PORT, true);
+    tizen_socket = open_udp_socket(TIZEN_FRAME_PORT, false);
+    if (tizen_socket >= 0) {
+      ESP_LOGI(TAG, "Listening for Tizen ambilight on UDP ports %d and %d", TIZEN_DISCOVERY_PORT, TIZEN_FRAME_PORT);
+    }
+  }
 
-  wled_packet.resize(1500);
+  packet.resize(1500);
   realtime_pixels.assign(pixel_count, off_state);
-  ESP_LOGI(TAG, "Listening for WLED realtime data on UDP port %d", wled_port);
+  realtime_current.assign(pixel_count * BYTES_PER_PIXEL, 0);
+  sockets_open = true;
+}
+
+// The TV broadcasts "AMBILIGHT_DISCOVER" and streams frames to every host that answers
+void NeoPixelRgbwc::tizen_discovery() {
+  char message[64];
+  struct sockaddr_in from;
+  socklen_t from_len = sizeof(from);
+  ssize_t len;
+  while ((len = recvfrom(discovery_socket, message, sizeof(message) - 1, 0, reinterpret_cast<struct sockaddr *>(&from),
+                         &from_len)) > 0) {
+    message[len] = '\0';
+    // Replies from other receivers contain ':', only answer the request itself
+    if (strncmp(message, TIZEN_DISCOVER, strlen(TIZEN_DISCOVER)) != 0 || strchr(message, ':') != nullptr) {
+      from_len = sizeof(from);
+      continue;
+    }
+
+    char ip[64] = "";
+#ifdef USE_NETWORK
+    for (auto &address : network::get_ip_addresses()) {
+      if (address.is_ip4()) {
+        address.str_to(ip);
+        break;
+      }
+    }
+#endif
+    char reply[96];
+    int reply_len = snprintf(reply, sizeof(reply), "%s:%s", TIZEN_DISCOVER, ip);
+    sendto(discovery_socket, reply, reply_len, 0, reinterpret_cast<struct sockaddr *>(&from), from_len);
+
+    char from_ip[INET_ADDRSTRLEN];
+    inet_ntoa_r(from.sin_addr, from_ip, sizeof(from_ip));
+    ESP_LOGD(TAG, "Answered ambilight discovery from %s", from_ip);
+    from_len = sizeof(from);
+  }
+}
+
+// Frame: hCount, vCount, then RGB samples clockwise from the top left corner:
+// top (left -> right), right (top -> bottom), bottom (right -> left), left (bottom -> top)
+bool NeoPixelRgbwc::tizen_parse(const uint8_t *data, size_t size) {
+  if (size < 2) {
+    return false;
+  }
+  size_t h = data[0];
+  size_t v = data[1];
+  if (h == 0 || size < 2 + (h + v) * 6) {
+    return false;
+  }
+  const uint8_t *edge = data + 2 + (tizen_bottom ? (h + v) * 3 : 0);
+  // The bottom edge runs right -> left in the frame
+  bool flip = tizen_bottom != tizen_reversed;
+
+  // Spread the edge samples over the whole strip with linear interpolation
+  for (size_t i = 0; i < pixel_count; i++) {
+    float pos = (i + 0.5f) * h / pixel_count - 0.5f;
+    pos = std::clamp(pos, 0.0f, static_cast<float>(h - 1));
+    size_t lo = static_cast<size_t>(pos);
+    size_t hi = std::min(lo + 1, h - 1);
+    float f = pos - lo;
+    uint8_t rgb[3];
+    for (size_t c = 0; c < 3; c++) {
+      rgb[c] = gamma_table[static_cast<uint8_t>(edge[lo * 3 + c] * (1 - f) + edge[hi * 3 + c] * f + 0.5f)];
+    }
+    set_realtime_pixel(flip ? pixel_count - 1 - i : i, rgb[0], rgb[1], rgb[2], 0);
+  }
+
+  realtime_last = millis();
+  realtime_timeout = tizen_timeout;
+  realtime_smoothing = tizen_smoothing;
+  return true;
 }
 
 // Protocols: https://kno.wled.ge/interfaces/udp-realtime/
@@ -234,6 +358,7 @@ bool NeoPixelRgbwc::wled_parse(const uint8_t *data, size_t size) {
   // Timeout is in seconds, 255 keeps realtime mode on until the next restart
   realtime_last = millis();
   realtime_timeout = timeout == UINT8_MAX ? 0 : std::max<uint32_t>(timeout, 1) * 1000;
+  realtime_smoothing = 0;
   return true;
 }
 
@@ -356,6 +481,10 @@ void NeoPixelRgbwc::dump_config() {
   if (wled_port != 0) {
     ESP_LOGCONFIG(TAG, "  WLED UDP port: %d%s", wled_port, wled_only_when_on ? " (only when on)" : "");
   }
+  if (tizen_enabled) {
+    ESP_LOGCONFIG(TAG, "  Tizen ambilight: %s edge%s, smoothing %" PRIu32 " ms%s", tizen_bottom ? "bottom" : "top",
+                  tizen_reversed ? " reversed" : "", tizen_smoothing, tizen_only_when_on ? " (only when on)" : "");
+  }
 }
 
 bool NeoPixelRgbwc::wait_idle() {
@@ -395,12 +524,28 @@ void NeoPixelRgbwc::show_realtime() {
     if (!wait_idle()) {
         return;
     }
+    uint32_t now = millis();
+    float alpha = realtime_smoothing == 0 ? 1.0f : std::min(1.0f, static_cast<float>(now - last_show) / realtime_smoothing);
+    last_show = now;
+
     uint16_t scaled_brightness = realtime_brightness + 1;
+    realtime_moving = false;
     for (int i = 0; i < pixel_count; i++) {
         const uint8_t *src = reinterpret_cast<const uint8_t *>(&realtime_pixels[i]);
+        uint16_t *current = &realtime_current[i * BYTES_PER_PIXEL];
         uint8_t *dst = buf + i * BYTES_PER_PIXEL;
         for (size_t c = 0; c < BYTES_PER_PIXEL; c++) {
-            dst[c] = (src[c] * scaled_brightness) >> 8;
+            // Exponential smoothing in 8.8 fixed point, always moves at least one step
+            int32_t diff = (src[c] << 8) - current[c];
+            int32_t step = static_cast<int32_t>(diff * alpha);
+            if (step == 0 && diff != 0) {
+                step = diff > 0 ? 1 : -1;
+            }
+            current[c] += step;
+            if (current[c] != (src[c] << 8)) {
+                realtime_moving = true;
+            }
+            dst[c] = ((current[c] >> 8) * scaled_brightness) >> 8;
         }
     }
     transmit();
