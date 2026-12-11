@@ -311,6 +311,8 @@ light::LightTraits PorssisahkoClock::get_traits() {
 void PorssisahkoClock::write_state(light::LightState *state) {
   is_on = state->current_values.is_on();
   brightness = state->current_values.get_brightness();
+  // State goes 0 -> 1 during turn on/off transitions
+  fade_level = state->current_values.get_state();
   draw();
 }
 
@@ -518,7 +520,7 @@ void PorssisahkoClock::draw() {
   }
 
   // get brightness and calibrate
-  uint8_t raw_brightness = static_cast<uint8_t>((brightness * 225) + 30);
+  uint8_t raw_brightness = static_cast<uint8_t>(((brightness * 225) + 30) * fade_level);
   uint16_t leds_per_segment = pixel_count / SEGMENTS;
 
   ESPTime now{};

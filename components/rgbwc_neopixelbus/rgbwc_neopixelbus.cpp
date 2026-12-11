@@ -4,10 +4,15 @@
 
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#ifdef USE_NETWORK
+#include "esphome/components/network/util.h"
+#endif
 #include <esp_attr.h>
 #include <esp_clk_tree.h>
 #include <algorithm>
 #include <cstring>
+#include <fcntl.h>
+#include <lwip/sockets.h>
 
 namespace esphome {
 namespace rgbwc_neopixelbus {
@@ -119,6 +124,128 @@ void NeoPixelRgbwc::setup() {
   set_color(off_state);
 }
 
+void NeoPixelRgbwc::loop() {
+  if (wled_port == 0) {
+    return;
+  }
+  if (wled_socket < 0) {
+    wled_open();
+    return;
+  }
+
+  // Read all queued packets and show only the newest frame
+  bool got_frame = false;
+  ssize_t len;
+  while ((len = recvfrom(wled_socket, wled_packet.data(), wled_packet.size(), 0, nullptr, nullptr)) > 0) {
+    if (wled_only_when_on && !light_on) {
+      continue;
+    }
+    if (wled_parse(wled_packet.data(), len)) {
+      got_frame = true;
+    }
+  }
+
+  if (got_frame) {
+    if (!realtime_active) {
+      ESP_LOGI(TAG, "WLED realtime started");
+      realtime_active = true;
+    }
+    show_realtime();
+  } else if (realtime_active && realtime_timeout != 0 && millis() - realtime_last > realtime_timeout) {
+    ESP_LOGI(TAG, "WLED realtime ended");
+    realtime_active = false;
+    std::fill(realtime_pixels.begin(), realtime_pixels.end(), off_state);
+    set_color(current_state);
+  }
+}
+
+void NeoPixelRgbwc::wled_open() {
+#ifdef USE_NETWORK
+  if (!network::is_connected()) {
+    return;
+  }
+#endif
+  wled_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (wled_socket < 0) {
+    ESP_LOGE(TAG, "Cannot create WLED socket");
+    wled_port = 0;
+    return;
+  }
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  addr.sin_port = htons(wled_port);
+  if (bind(wled_socket, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0) {
+    ESP_LOGE(TAG, "Cannot bind WLED socket to port %d", wled_port);
+    close(wled_socket);
+    wled_socket = -1;
+    wled_port = 0;
+    return;
+  }
+  fcntl(wled_socket, F_SETFL, fcntl(wled_socket, F_GETFL, 0) | O_NONBLOCK);
+
+  wled_packet.resize(1500);
+  realtime_pixels.assign(pixel_count, off_state);
+  ESP_LOGI(TAG, "Listening for WLED realtime data on UDP port %d", wled_port);
+}
+
+// Protocols: https://kno.wled.ge/interfaces/udp-realtime/
+bool NeoPixelRgbwc::wled_parse(const uint8_t *data, size_t size) {
+  enum { WARLS = 1, DRGB = 2, DRGBW = 3, DNRGB = 4 };
+  if (size < 2) {
+    return false;
+  }
+  uint8_t protocol = data[0];
+  uint8_t timeout = data[1];
+  data += 2;
+  size -= 2;
+
+  switch (protocol) {
+    case WARLS:
+      for (size_t i = 0; i + 4 <= size; i += 4) {
+        set_realtime_pixel(data[i], data[i + 1], data[i + 2], data[i + 3], 0);
+      }
+      break;
+    case DRGB:
+      for (size_t i = 0; i + 3 <= size; i += 3) {
+        set_realtime_pixel(i / 3, data[i], data[i + 1], data[i + 2], 0);
+      }
+      break;
+    case DRGBW:
+      for (size_t i = 0; i + 4 <= size; i += 4) {
+        set_realtime_pixel(i / 4, data[i], data[i + 1], data[i + 2], data[i + 3]);
+      }
+      break;
+    case DNRGB: {
+      if (size < 2) {
+        return false;
+      }
+      size_t start = (data[0] << 8) | data[1];
+      for (size_t i = 2; i + 3 <= size; i += 3) {
+        set_realtime_pixel(start + (i - 2) / 3, data[i], data[i + 1], data[i + 2], 0);
+      }
+      break;
+    }
+    default:
+      return false;
+  }
+
+  // Timeout is in seconds, 255 keeps realtime mode on until the next restart
+  realtime_last = millis();
+  realtime_timeout = timeout == UINT8_MAX ? 0 : std::max<uint32_t>(timeout, 1) * 1000;
+  return true;
+}
+
+void NeoPixelRgbwc::set_realtime_pixel(size_t index, uint8_t red, uint8_t green, uint8_t blue, uint8_t white) {
+  if (index >= realtime_pixels.size()) {
+    return;
+  }
+  // Strip color order is GRB, white is split evenly between warm and cold white
+  realtime_pixels[index] = PixelColor{green, red, blue, static_cast<uint8_t>(white / 2),
+                                      static_cast<uint8_t>(white - white / 2)};
+}
+
 light::LightTraits NeoPixelRgbwc::get_traits() {
   auto traits = light::LightTraits();
   traits.set_supported_color_modes({light::ColorMode::COLOR_TEMPERATURE ,light::ColorMode::RGB , light::ColorMode::BRIGHTNESS});
@@ -131,61 +258,69 @@ void NeoPixelRgbwc::write_state(light::LightState *state) {
   if (is_failed()) {
     return;
   }
-  if(!state->current_values.is_on()){
-    set_color(off_state);
+  const auto &values = state->current_values;
+  light_on = values.is_on();
+  // WLED realtime data uses the brightness setting even when the light is off
+  realtime_brightness = static_cast<uint8_t>(values.get_brightness() * 255);
+
+  if(!light_on){
+    current_state = off_state;
     // Force the next turn on to rewrite the strip
-    last_brightness = UINT8_MAX;
-  }
-  else {
-    // Get values from HA
-    brightness = static_cast<uint8_t>(state->current_values.get_brightness()*100);
-    r = static_cast<uint8_t>(state->current_values.get_red()*255);
-    g = static_cast<uint8_t>(state->current_values.get_green()*255);
-    b = static_cast<uint8_t>(state->current_values.get_blue()*255);
-    temperature_kelvins = static_cast<uint16_t>(state->current_values.get_color_temperature_kelvin());
-
-    //ESP_LOGCONFIG(TAG, "RGB: (%d, %d, %d) CCT: (%d), Brightness: %d", r, g, b, temperature_kelvins, brightness);
-
-    bool rgbChanged = (r != last_r || g != last_g || b != last_b);
-    bool temperatureChanged = (temperature_kelvins != last_temperature);
-    bool brightnessChanged = (brightness != last_brightness);
-
-    // Dont do anything if nothing has changed
-    if (rgbChanged || temperatureChanged || brightnessChanged) {
-      // Update RGB mode based on color change
-      if (rgbChanged) {
-          rgb_mode = true;
-          current_state = calculate_rgb_values();
-          set_color(current_state);
-      }
-      else if (temperatureChanged)
-      {
-          rgb_mode = false;
-          current_state = calculate_cct_values();
-          set_color(current_state);
-      }
-      // Handle brightness change
-      else if (brightnessChanged) {
-          if (rgb_mode) {
-              current_state = calculate_rgb_values();
-          }
-          else {
-              current_state = calculate_cct_values();
-          }
-          set_color(current_state);
-      }
-      last_r = r;
-      last_g = g;
-      last_b = b;
-      last_temperature = temperature_kelvins;
-      last_brightness = brightness;
+    force_update = true;
+    if (realtime_active && wled_only_when_on) {
+      realtime_active = false;
     }
+    if (realtime_active) {
+      show_realtime();
+    } else {
+      set_color(off_state);
+    }
+    return;
+  }
+
+  // Get values from HA. State goes 0 -> 1 during turn on/off transitions,
+  // so it has to be included or the light jumps straight to full brightness
+  brightness = static_cast<uint8_t>(values.get_state() * values.get_brightness() * 255);
+  r = static_cast<uint8_t>(values.get_red()*255);
+  g = static_cast<uint8_t>(values.get_green()*255);
+  b = static_cast<uint8_t>(values.get_blue()*255);
+  temperature_kelvins = static_cast<uint16_t>(values.get_color_temperature_kelvin());
+
+  // Color mode decides which leds are used, brightness only mode keeps the previous one
+  if (values.get_color_mode() == light::ColorMode::RGB) {
+    rgb_mode = true;
+  } else if (values.get_color_mode() == light::ColorMode::COLOR_TEMPERATURE) {
+    rgb_mode = false;
+  }
+
+  //ESP_LOGCONFIG(TAG, "RGB: (%d, %d, %d) CCT: (%d), Brightness: %d", r, g, b, temperature_kelvins, brightness);
+
+  bool rgbChanged = (r != last_r || g != last_g || b != last_b);
+  bool temperatureChanged = (temperature_kelvins != last_temperature);
+  bool brightnessChanged = (brightness != last_brightness);
+  bool modeChanged = (rgb_mode != last_rgb_mode);
+
+  // Dont do anything if nothing has changed
+  if (force_update || rgbChanged || temperatureChanged || brightnessChanged || modeChanged) {
+    current_state = rgb_mode ? calculate_rgb_values() : calculate_cct_values();
+    if (realtime_active) {
+      show_realtime();
+    } else {
+      set_color(current_state);
+    }
+    last_r = r;
+    last_g = g;
+    last_b = b;
+    last_temperature = temperature_kelvins;
+    last_brightness = brightness;
+    last_rgb_mode = rgb_mode;
+    force_update = false;
   }
 }
 
 PixelColor NeoPixelRgbwc::calculate_rgb_values() {
-    // Calculate scaled brightness once
-    uint16_t scaled_brightness = (brightness * 256) / 100;
+    // Brightness is 0-255, +1 makes full brightness keep the full color value
+    uint16_t scaled_brightness = brightness + 1;
 
     // Scale r, g, b based on the brightness
     uint8_t scaled_r = (r * scaled_brightness) >> 8;
@@ -197,8 +332,8 @@ PixelColor NeoPixelRgbwc::calculate_rgb_values() {
 }
 
 PixelColor NeoPixelRgbwc::calculate_cct_values() {
-    // Calculate scaled brightness once
-    uint16_t scaled_brightness = (brightness * 256) / 100;
+    // Brightness is 0-255, +1 makes full brightness keep the full color value
+    uint16_t scaled_brightness = brightness + 1;
 
     // Clamp to the supported range, transitions can overshoot slightly
     uint16_t kelvins = std::clamp<uint16_t>(temperature_kelvins, 3000, 6499);
@@ -218,30 +353,57 @@ void NeoPixelRgbwc::dump_config() {
   ESP_LOGCONFIG(TAG, "RGBWC WS2805 light:");
   ESP_LOGCONFIG(TAG, "  Pin: GPIO%d", gpio_pin);
   ESP_LOGCONFIG(TAG, "  Num LEDs: %d", pixel_count);
+  if (wled_port != 0) {
+    ESP_LOGCONFIG(TAG, "  WLED UDP port: %d%s", wled_port, wled_only_when_on ? " (only when on)" : "");
+  }
 }
 
-void NeoPixelRgbwc::set_color(PixelColor color_state) {
+bool NeoPixelRgbwc::wait_idle() {
     if (rmt_channel == nullptr || rmt_encoder == nullptr) {
-        return;
+        return false;
     }
     // Previous frame must be fully sent before the buffer is touched
     if (rmt_tx_wait_all_done(rmt_channel, 1000) != ESP_OK) {
         ESP_LOGE(TAG, "RMT TX timeout");
         status_set_warning();
-        return;
+        return false;
     }
     status_clear_warning();
+    return true;
+}
 
-    for (int i = 0; i < pixel_count; i++) {
-        memcpy(buf + i * BYTES_PER_PIXEL, &color_state, BYTES_PER_PIXEL);
-    }
-
+void NeoPixelRgbwc::transmit() {
     rmt_transmit_config_t config;
     memset(&config, 0, sizeof(config));
     if (rmt_transmit(rmt_channel, rmt_encoder, buf, pixel_count * BYTES_PER_PIXEL, &config) != ESP_OK) {
         ESP_LOGE(TAG, "RMT transmit failed");
         status_set_warning();
     }
+}
+
+void NeoPixelRgbwc::set_color(PixelColor color_state) {
+    if (!wait_idle()) {
+        return;
+    }
+    for (int i = 0; i < pixel_count; i++) {
+        memcpy(buf + i * BYTES_PER_PIXEL, &color_state, BYTES_PER_PIXEL);
+    }
+    transmit();
+}
+
+void NeoPixelRgbwc::show_realtime() {
+    if (!wait_idle()) {
+        return;
+    }
+    uint16_t scaled_brightness = realtime_brightness + 1;
+    for (int i = 0; i < pixel_count; i++) {
+        const uint8_t *src = reinterpret_cast<const uint8_t *>(&realtime_pixels[i]);
+        uint8_t *dst = buf + i * BYTES_PER_PIXEL;
+        for (size_t c = 0; c < BYTES_PER_PIXEL; c++) {
+            dst[c] = (src[c] * scaled_brightness) >> 8;
+        }
+    }
+    transmit();
 }
 
 }  // namespace rgbwc_neopixelbus

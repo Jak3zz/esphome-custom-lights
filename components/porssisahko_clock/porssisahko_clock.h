@@ -131,6 +131,7 @@ class PorssisahkoClock : public light::LightOutput, public Component {
 
   bool is_on = false;
   float brightness = 0.0f;
+  float fade_level = 0.0f;
   bool needs_redraw = false;
   int last_minute = -1;
 

@@ -22,6 +22,8 @@ wifi:
 external_components:
   - source: github://Jak3zz/esphome-custom-lights
     components: [rgbwc_neopixelbus]
+    # Fetch the components again on every compile (default 1d = once a day)
+    refresh: always
 
 light:
   - platform: rgbwc_neopixelbus

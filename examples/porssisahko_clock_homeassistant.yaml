@@ -24,6 +24,8 @@ wifi:
 external_components:
   - source: github://Jak3zz/esphome-custom-lights
     components: [porssisahko_clock]
+    # Fetch the components again on every compile (default 1d = once a day)
+    refresh: always
 
 text_sensor:
   - platform: homeassistant

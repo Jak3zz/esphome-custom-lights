@@ -27,7 +27,26 @@ light:
 `rmt_channel` is no longer needed because the RMT channel is allocated automatically.
 The option is still accepted for old configs but ignored.
 
-Example: [examples/rgbwc_neopixelbus.yaml](examples/rgbwc_neopixelbus.yaml)
+### WLED realtime (TV ambilight)
+With the `wled` option the strip also listens for
+[WLED UDP realtime](https://kno.wled.ge/interfaces/udp-realtime/) data (WARLS, DRGB, DRGBW and DNRGB),
+so ambilight apps like [TizenAmbilight](https://github.com/RitwickVerma/TizenAmbilight) can drive it
+per led. While data is coming the strip shows it, scaled by the light's brightness. When the data stops
+(after the timeout byte in the packets) the strip returns to the normal light state.
+
+```yaml
+light:
+  - platform: rgbwc_neopixelbus
+    name: TV backlight
+    pin: 16
+    num_leds: 60
+    wled:
+      port: 21324          # default
+      only_when_on: false  # true: ignore realtime data while the light is off
+```
+
+Examples: [examples/rgbwc_neopixelbus.yaml](examples/rgbwc_neopixelbus.yaml),
+[examples/rgbwc_tv_ambilight.yaml](examples/rgbwc_tv_ambilight.yaml) (with TizenAmbilight settings)
 
 ## porssisahko_clock
 Electricity spot price clock (pörssisähkökello). A ring of WS2812 leds behind a 12 hour clock face

@@ -4,7 +4,9 @@
 
 #include "esphome/core/component.h"
 #include "esphome/components/light/light_output.h"
+#include "esphome/components/light/light_state.h"
 #include <driver/rmt_tx.h>
+#include <vector>
 
 namespace esphome {
 namespace rgbwc_neopixelbus {
@@ -29,10 +31,17 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
  public:
   NeoPixelRgbwc(uint16_t pixel_count, uint8_t gpio_pin);
   void setup() override;
+  void loop() override;
   light::LightTraits get_traits() override;
   void write_state(light::LightState *state) override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::HARDWARE; }
+
+  /// Listen for WLED UDP realtime data (WARLS, DRGB, DRGBW, DNRGB) on this port
+  void set_wled(uint16_t port, bool only_when_on) {
+    wled_port = port;
+    wled_only_when_on = only_when_on;
+  }
 
  private:
   bool rgb_mode = true;
@@ -48,6 +57,8 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
   uint8_t last_b = 0;
   uint16_t last_temperature = 0;
   uint8_t last_brightness = 0;
+  bool last_rgb_mode = true;
+  bool force_update = true;
 
   PixelColor off_state = {0, 0, 0, 0, 0};
   PixelColor current_state = {0, 0, 0, 0, 0};
@@ -60,7 +71,25 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
   rmt_encoder_handle_t rmt_encoder = nullptr;
   RmtParams rmt_params;
 
+  // WLED realtime
+  uint16_t wled_port = 0;
+  bool wled_only_when_on = false;
+  int wled_socket = -1;
+  std::vector<uint8_t> wled_packet;
+  std::vector<PixelColor> realtime_pixels;
+  bool realtime_active = false;
+  uint32_t realtime_last = 0;
+  uint32_t realtime_timeout = 0;  // 0 = no timeout
+  bool light_on = false;
+  uint8_t realtime_brightness = 255;
+
   void set_color(PixelColor color_state);
+  void show_realtime();
+  bool wait_idle();
+  void transmit();
+  void wled_open();
+  bool wled_parse(const uint8_t *data, size_t size);
+  void set_realtime_pixel(size_t index, uint8_t red, uint8_t green, uint8_t blue, uint8_t white);
   PixelColor calculate_rgb_values();
   PixelColor calculate_cct_values();
 };
