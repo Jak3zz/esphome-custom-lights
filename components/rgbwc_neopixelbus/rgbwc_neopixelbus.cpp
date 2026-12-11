@@ -147,13 +147,6 @@ void NeoPixelRgbwc::setup_tizen() {
     tizen = saved;
   }
   update_gamma_table();
-
-#ifdef USE_RGBWC_TIZEN_HTTP
-  if (web_server != nullptr) {
-    web_server->init();
-    web_server->add_handler_without_auth(new TizenHttpApi(this));  // NOLINT
-  }
-#endif
 }
 
 void NeoPixelRgbwc::apply_tizen_settings(const TizenSettings &settings) {
@@ -301,6 +294,14 @@ void NeoPixelRgbwc::open_sockets() {
     if (tizen_socket >= 0) {
       ESP_LOGI(TAG, "Listening for Tizen ambilight on UDP ports %d and %d", TIZEN_DISCOVERY_PORT, TIZEN_FRAME_PORT);
     }
+#ifdef USE_RGBWC_TIZEN_HTTP
+    // The HTTP server can only start once the network stack is up
+    if (web_server != nullptr) {
+      web_server->init();
+      web_server->add_handler_without_auth(new TizenHttpApi(this));  // NOLINT
+      ESP_LOGI(TAG, "Tizen ambilight HTTP API on port %d", web_server->get_port());
+    }
+#endif
   }
 
   packet.resize(1500);
