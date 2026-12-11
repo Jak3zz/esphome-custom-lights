@@ -1,8 +1,10 @@
 #include "rgbwc_neopixelbus.h"
+#include "tizen_http.h"
 
 #ifdef USE_ESP32
 
 #include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #ifdef USE_NETWORK
 #include "esphome/components/network/util.h"
@@ -128,10 +130,67 @@ void NeoPixelRgbwc::setup() {
     return;
   }
 
+  if (tizen_enabled) {
+    setup_tizen();
+  }
   set_color(off_state);
 }
 
+void NeoPixelRgbwc::setup_tizen() {
+  // Settings changed from the TV are kept over restarts, changing the YAML defaults resets them
+  char key[48];
+  snprintf(key, sizeof(key), "rgbwc_tizen_%d_%.2f_%u", gpio_pin, tizen.gamma, static_cast<unsigned>(tizen.smoothing));
+  uint32_t hash = fnv1_hash(key);
+  tizen_pref = global_preferences->make_preference<TizenSettings>(hash);
+  TizenSettings saved;
+  if (tizen_pref.load(&saved)) {
+    tizen = saved;
+  }
+  update_gamma_table();
+
+#ifdef USE_RGBWC_TIZEN_HTTP
+  if (web_server != nullptr) {
+    web_server->init();
+    web_server->add_handler_without_auth(new TizenHttpApi(this));  // NOLINT
+  }
+#endif
+}
+
+void NeoPixelRgbwc::apply_tizen_settings(const TizenSettings &settings) {
+  tizen = settings;
+  update_gamma_table();
+  tizen_pref.save(&tizen);
+  config_rev++;
+  ESP_LOGD(TAG, "Ambilight settings: brightness %d, gamma %.2f, saturation %.2f, smoothing %u ms, power %s, mode %d",
+           tizen.brightness, tizen.gamma, tizen.saturation, static_cast<unsigned>(tizen.smoothing),
+           ONOFF(tizen.power), tizen.led_mode);
+}
+
+void NeoPixelRgbwc::update_gamma_table() {
+  for (int i = 0; i < 256; i++) {
+    gamma_table[i] = static_cast<uint8_t>(powf(i / 255.0f, tizen.gamma) * 255.0f + 0.5f);
+  }
+}
+
+void NeoPixelRgbwc::show_identify() {
+  // Blink white with the white leds, 250 ms on and off
+  bool on = ((identify_until - millis()) / 250) % 2 == 1;
+  set_color(on ? PixelColor{0, 0, 0, 128, 128} : off_state);
+}
+
 void NeoPixelRgbwc::loop() {
+  if (identify_until != 0) {
+    if (static_cast<int32_t>(millis() - identify_until) < 0) {
+      show_identify();
+      return;
+    }
+    identify_until = 0;
+    if (realtime_active) {
+      show_realtime();
+    } else {
+      set_color(current_state);
+    }
+  }
   if (wled_port == 0 && !tizen_enabled) {
     return;
   }
@@ -165,7 +224,13 @@ void NeoPixelRgbwc::loop() {
         ESP_LOGV(TAG, "Ambilight packet ignored, light is off");
         continue;
       }
+      if (!tizen.power || tizen.led_mode != 1) {
+        ESP_LOGV(TAG, "Ambilight packet ignored, turned off from the TV");
+        continue;
+      }
       if (tizen_parse(packet.data(), len)) {
+        frames_rx++;
+        last_frame = millis();
         got_frame = true;
       } else {
         ESP_LOGD(TAG, "Ambilight packet ignored: %d bytes", static_cast<int>(len));
@@ -295,22 +360,31 @@ bool NeoPixelRgbwc::tizen_parse(const uint8_t *data, size_t size) {
   bool flip = tizen_bottom != tizen_reversed;
 
   // Spread the edge samples over the whole strip with linear interpolation
+  uint16_t scaled_brightness = tizen.brightness + 1;
   for (size_t i = 0; i < pixel_count; i++) {
     float pos = (i + 0.5f) * h / pixel_count - 0.5f;
     pos = std::clamp(pos, 0.0f, static_cast<float>(h - 1));
     size_t lo = static_cast<size_t>(pos);
     size_t hi = std::min(lo + 1, h - 1);
     float f = pos - lo;
+    float color[3];
+    for (size_t c = 0; c < 3; c++) {
+      color[c] = edge[lo * 3 + c] * (1 - f) + edge[hi * 3 + c] * f;
+    }
+    // Saturation around luma, then white balance, gamma and brightness
+    float luma = 0.299f * color[0] + 0.587f * color[1] + 0.114f * color[2];
     uint8_t rgb[3];
     for (size_t c = 0; c < 3; c++) {
-      rgb[c] = gamma_table[static_cast<uint8_t>(edge[lo * 3 + c] * (1 - f) + edge[hi * 3 + c] * f + 0.5f)];
+      float value = (luma + (color[c] - luma) * tizen.saturation) * tizen.wb[c] / 255.0f;
+      uint8_t corrected = gamma_table[static_cast<uint8_t>(std::clamp(value, 0.0f, 255.0f) + 0.5f)];
+      rgb[c] = (corrected * scaled_brightness) >> 8;
     }
     set_realtime_pixel(flip ? pixel_count - 1 - i : i, rgb[0], rgb[1], rgb[2], 0);
   }
 
   realtime_last = millis();
   realtime_timeout = tizen_timeout;
-  realtime_smoothing = tizen_smoothing;
+  realtime_smoothing = tizen.smoothing;
   return true;
 }
 
@@ -483,7 +557,7 @@ void NeoPixelRgbwc::dump_config() {
   }
   if (tizen_enabled) {
     ESP_LOGCONFIG(TAG, "  Tizen ambilight: %s edge%s, smoothing %" PRIu32 " ms%s", tizen_bottom ? "bottom" : "top",
-                  tizen_reversed ? " reversed" : "", tizen_smoothing, tizen_only_when_on ? " (only when on)" : "");
+                  tizen_reversed ? " reversed" : "", tizen.smoothing, tizen_only_when_on ? " (only when on)" : "");
   }
 }
 

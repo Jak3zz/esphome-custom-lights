@@ -1,7 +1,8 @@
 """Pretend to be the Tizen ambilight TV app (github.com/exzos28/tizen-os-ambilight).
 
-Broadcasts discovery like the TV does, lists the receivers that answer and sends
-them test frames: a red/green/blue pattern that moves along the top edge.
+Broadcasts discovery like the TV does, lists the receivers that answer, checks
+their HTTP API like the TV app does and sends them test frames: a red/green/blue
+pattern that moves along the top edge.
 
     python3 tools/tizen_ambilight_test.py [esp-ip]
 
@@ -9,9 +10,11 @@ With esp-ip the discovery is also sent directly to that address, useful when
 broadcasts do not pass between this computer and the ESP.
 """
 
+import json
 import socket
 import sys
 import time
+import urllib.request
 
 DISCOVERY_PORT = 9003
 FRAME_PORT = 9001
@@ -42,6 +45,16 @@ while time.time() < end:
 if not hosts:
     print("No receiver answered. Is the new firmware flashed and is tizen_ambilight enabled?")
     sys.exit(1)
+
+# The TV app reads these before it shows the controller as connected
+for host in sorted(hosts):
+    for path in ("/status", "/metrics", "/config"):
+        try:
+            with urllib.request.urlopen(f"http://{host}{path}", timeout=3) as response:
+                body = json.loads(response.read())
+            print(f"  GET {path}: OK {body}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"  GET {path}: FAILED {e}", flush=True)
 
 colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (0, 0, 0)]
 print(f"Sending frames to {', '.join(sorted(hosts))} for 15 s", flush=True)

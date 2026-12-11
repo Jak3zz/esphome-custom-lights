@@ -5,12 +5,31 @@
 #include "esphome/core/component.h"
 #include "esphome/components/light/light_output.h"
 #include "esphome/components/light/light_state.h"
+#include "esphome/core/preferences.h"
 #include <driver/rmt_tx.h>
 #include <cmath>
 #include <vector>
 
 namespace esphome {
+#ifdef USE_RGBWC_TIZEN_HTTP
+namespace web_server_base {
+class WebServerBase;
+}
+#endif
 namespace rgbwc_neopixelbus {
+
+class TizenHttpApi;
+
+// Picture settings of the Tizen ambilight app, changed from the TV and saved to flash
+struct TizenSettings {
+  uint8_t brightness;
+  uint8_t wb[3];
+  float gamma;
+  float saturation;
+  uint32_t smoothing;
+  bool power;
+  uint8_t led_mode;  // 0 = plain (normal light), 1 = dynamic (TV picture)
+};
 
 // One WS2805 pixel, fields in the order they are sent on the wire
 struct PixelColor {
@@ -50,15 +69,18 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
     tizen_enabled = true;
     tizen_bottom = bottom;
     tizen_reversed = reversed;
-    tizen_smoothing = smoothing;
+    tizen.smoothing = smoothing;
+    tizen.gamma = gamma;
     tizen_timeout = timeout;
     tizen_only_when_on = only_when_on;
-    for (int i = 0; i < 256; i++) {
-      gamma_table[i] = static_cast<uint8_t>(powf(i / 255.0f, gamma) * 255.0f + 0.5f);
-    }
   }
+#ifdef USE_RGBWC_TIZEN_HTTP
+  void set_web_server_base(web_server_base::WebServerBase *base) { web_server = base; }
+#endif
 
  private:
+  friend class TizenHttpApi;
+
   bool rgb_mode = true;
 
   uint8_t r = 0;
@@ -95,9 +117,17 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
   bool tizen_bottom = false;
   bool tizen_reversed = false;
   bool tizen_only_when_on = false;
-  uint32_t tizen_smoothing = 200;
   uint32_t tizen_timeout = 3000;
+  TizenSettings tizen = {255, {255, 255, 255}, 2.2f, 1.0f, 200, true, 1};
+  ESPPreferenceObject tizen_pref;
   uint8_t gamma_table[256];
+  uint32_t frames_rx = 0;
+  uint32_t last_frame = 0;
+  uint32_t config_rev = 1;
+  uint32_t identify_until = 0;
+#ifdef USE_RGBWC_TIZEN_HTTP
+  web_server_base::WebServerBase *web_server = nullptr;
+#endif
   int tizen_socket = -1;
   int discovery_socket = -1;
 
@@ -122,6 +152,10 @@ class NeoPixelRgbwc : public light::LightOutput, public Component {
   bool wled_parse(const uint8_t *data, size_t size);
   void tizen_discovery();
   bool tizen_parse(const uint8_t *data, size_t size);
+  void setup_tizen();
+  void apply_tizen_settings(const TizenSettings &settings);
+  void update_gamma_table();
+  void show_identify();
   void set_realtime_pixel(size_t index, uint8_t red, uint8_t green, uint8_t blue, uint8_t white);
   PixelColor calculate_rgb_values();
   PixelColor calculate_cct_values();

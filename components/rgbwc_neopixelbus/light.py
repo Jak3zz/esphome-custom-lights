@@ -3,7 +3,8 @@ import logging
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import pins
-from esphome.components import esp32, light
+from esphome.components import esp32, light, web_server_base
+from esphome.components.web_server_base import CONF_WEB_SERVER_BASE_ID
 from esphome.const import (
     CONF_NUM_LEDS,
     CONF_REVERSED,
@@ -16,6 +17,14 @@ from esphome.const import (
 _LOGGER = logging.getLogger(__name__)
 
 DEPENDENCIES = ["esp32"]
+
+
+def AUTO_LOAD(config):
+    # The Tizen ambilight app talks to the controller over HTTP
+    if config and CONF_TIZEN_AMBILIGHT in config:
+        return ["web_server_base"]
+    return []
+
 
 CONF_RMT = "rmt_channel"
 CONF_WLED = "wled"
@@ -47,10 +56,19 @@ WLED_SCHEMA = cv.All(
 )
 
 
+def _register_http_clients(config):
+    # Connections the TV app keeps open to the HTTP API
+    web_server_base.add_httpd_clients(2, "rgbwc_neopixelbus")
+    return config
+
+
 TIZEN_AMBILIGHT_SCHEMA = cv.All(
     lambda value: {} if value is None else value,
     cv.Schema(
         {
+            cv.GenerateID(CONF_WEB_SERVER_BASE_ID): cv.use_id(
+                web_server_base.WebServerBase
+            ),
             cv.Optional(CONF_EDGE, default="top"): cv.one_of("top", "bottom", lower=True),
             cv.Optional(CONF_REVERSED, default=False): cv.boolean,
             cv.Optional(
@@ -61,6 +79,7 @@ TIZEN_AMBILIGHT_SCHEMA = cv.All(
             cv.Optional(CONF_ONLY_WHEN_ON, default=False): cv.boolean,
         }
     ),
+    _register_http_clients,
 )
 
 
@@ -91,6 +110,9 @@ async def to_code(config):
 
     if CONF_TIZEN_AMBILIGHT in config:
         tizen = config[CONF_TIZEN_AMBILIGHT]
+        cg.add_define("USE_RGBWC_TIZEN_HTTP")
+        base = await cg.get_variable(tizen[CONF_WEB_SERVER_BASE_ID])
+        cg.add(var.set_web_server_base(base))
         cg.add(
             var.set_tizen_ambilight(
                 tizen[CONF_EDGE] == "bottom",

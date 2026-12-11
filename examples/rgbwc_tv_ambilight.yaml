@@ -4,7 +4,8 @@
 # The TV finds the ESP automatically (UDP broadcast on port 9003), no IP
 # settings are needed on the TV. Install the app with Apps2Samsung, open
 # "Ambilight" on the TV and press Start. The ESP must be in the same
-# network (subnet) as the TV.
+# network (subnet) as the TV. The ESP serves the app's HTTP API on port 80,
+# so brightness, gamma, saturation etc. can be changed from the TV.
 esphome:
   name: tv-ambilight
   friendly_name: TV Ambilight

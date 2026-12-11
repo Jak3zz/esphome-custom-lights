@@ -67,8 +67,12 @@ light:
       only_when_on: false  # true: ignore the TV while the light is off
 ```
 
-The settings pages of the TV app (`/status`, `/config`, ...) are not implemented, they belong to the
-original firmware. Only the picture stream is needed.
+The ESP also serves the HTTP API of the original firmware on port 80 (`/status`, `/config`, `/metrics`,
+`/save/...`), so the TV app shows the controller as connected and its picture settings work: brightness,
+gamma, saturation, white balance, smoothing, lighting on/off and mode. Settings changed from the TV are saved
+to flash, changing `gamma` or `smoothing` in the YAML resets them. The led layout is always taken from the
+YAML (`edge`, `reversed`), and network settings are managed by ESPHome. If you also use `web_server:`, keep it
+on port 80.
 
 Test tools without a TV: `python3 tools/tizen_ambilight_test.py [esp-ip]` acts as the TV app, and
 `python3 tools/wled_listen.py` prints the WLED packets a sender sends to your computer.
